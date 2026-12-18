@@ -13,6 +13,10 @@
 #define SOLID_BBOX 2
 #define FSOLID_FORCE_WORLD_ALIGNED 0x0040
 
+// Seconds without any user before the entities get unhooked, so that spamming
+// +renderdistance/-renderdistance does not hook and unhook every entity each time
+#define UNHOOK_DELAY 5.0
+
 static const char entityList[][] = { "env_entity_igniter", "env_explosion", "env_fade", "env_fire", "env_hudhint", \
 									"env_physexplosion", "env_sprite", "env_sun", \
 									"func_breakable", "func_brush", "func_bomb_target", "func_button", "func_door", \
@@ -25,10 +29,14 @@ static const char entityList[][] = { "env_entity_igniter", "env_explosion", "env
 bool bEnabled[MAXPLAYERS + 1],
 	bBind[MAXPLAYERS + 1],
 	bHolding[MAXPLAYERS + 1],
-	bDontRenderFire[MAXPLAYERS + 1];
+	bDontRenderFire[MAXPLAYERS + 1],
+	bNeedHook[MAXPLAYERS + 1],
+	bHooked = false,
+	bUnhookPending = false;
 	
 int iDistance[MAXPLAYERS + 1],
-	iFlameEntity = -1;
+	iFlameEntity = -1,
+	iHookUsers = 0;
 	
 Cookie hCookieEnabled,
 	hCookieBind,
@@ -38,13 +46,25 @@ Cookie hCookieEnabled,
 // entityList as a set, filled once: OnEntityCreated runs for every entity
 StringMap g_smEntityList;
 
+// Refs of the entities DoTransmit applies to. They get the SetTransmit hook
+// only while at least one client needs it (iHookUsers > 0)
+ArrayList g_aEntities;
+
+bool g_bLate = false;
+
 public Plugin myinfo = 
 {
 	name = "Render Distance Control",
 	author = "null138 & (ty ZombieFeyk)",
 	description = "Sets entities render distance and etc for players",
-	version = "3.0.8",
+	version = "3.0.9",
 	url = "https://steamcommunity.com/id/null138/"
+}
+
+public APLRes AskPluginLoad2(Handle myself, bool late, char[] error, int err_max)
+{
+	g_bLate = late;
+	return APLRes_Success;
 }
 
 public void OnPluginStart()
@@ -67,6 +87,37 @@ public void OnPluginStart()
 	hCookieRenderFire = new Cookie("rendist_renderfire", "Render Fire", CookieAccess_Public);
 
 	SetCookieMenuItem(ShowRenderCookieHandler, 0, "Show Render Distance Settings");
+
+	g_aEntities = new ArrayList();
+
+	if (!g_bLate)
+		return;
+
+	// Entities and clients that were there before the plugin loaded
+	char classname[64];
+	int entity = -1;
+	while ((entity = FindEntityByClassname(entity, "*")) != -1)
+	{
+		if (GetEntityClassname(entity, classname, sizeof(classname)))
+			OnEntityCreated(entity, classname);
+	}
+
+	for (int client = 1; client <= MaxClients; client++)
+	{
+		if (!IsClientConnected(client))
+			continue;
+
+		iDistance[client] = 800;
+		if (AreClientCookiesCached(client))
+			OnClientCookiesCached(client);
+	}
+}
+
+public void OnMapEnd()
+{
+	// The entities of this map are going away with their hooks
+	g_aEntities.Clear();
+	bHooked = iHookUsers > 0;
 }
 
 public void OnClientAuthorized(int client, const char[] auth)
@@ -76,6 +127,16 @@ public void OnClientAuthorized(int client, const char[] auth)
 	bHolding[client] = false;
 	bDontRenderFire[client] = false;
 	iDistance[client] = 800;
+	UpdateHookUser(client);
+}
+
+public void OnClientDisconnect(int client)
+{
+	bEnabled[client] = false;
+	bBind[client] = false;
+	bHolding[client] = false;
+	bDontRenderFire[client] = false;
+	UpdateHookUser(client);
 }
 
 public void OnClientCookiesCached(int client)
@@ -93,6 +154,75 @@ public void OnClientCookiesCached(int client)
 
 	hCookieRenderFire.Get(client, buffer, 4);
 	bDontRenderFire[client] = view_as<bool>(StringToInt(buffer));
+
+	UpdateHookUser(client);
+}
+
+// DoTransmit changes nothing for a client unless this is true
+static bool NeedsHook(int client)
+{
+	if (!IsClientConnected(client))
+		return false;
+
+	if (bDontRenderFire[client])
+		return true;
+
+	return !IsFakeClient(client) && bEnabled[client] && (!bBind[client] || bHolding[client]);
+}
+
+// Call after any change of the client settings: hooks every entity when the first
+// client needs it, unhooks them all a bit after the last one stops
+void UpdateHookUser(int client)
+{
+	if (client < 1 || client > MaxClients)
+		return;
+
+	bool bNeed = NeedsHook(client);
+	if (bNeed == bNeedHook[client])
+		return;
+
+	bNeedHook[client] = bNeed;
+	iHookUsers += bNeed ? 1 : -1;
+
+	if (iHookUsers > 0 && !bHooked)
+	{
+		SetEntitiesHooked(true);
+	}
+	else if (iHookUsers == 0 && bHooked && !bUnhookPending)
+	{
+		bUnhookPending = true;
+		CreateTimer(UNHOOK_DELAY, Timer_Unhook);
+	}
+}
+
+public Action Timer_Unhook(Handle timer)
+{
+	bUnhookPending = false;
+
+	if (iHookUsers == 0 && bHooked)
+		SetEntitiesHooked(false);
+
+	return Plugin_Stop;
+}
+
+void SetEntitiesHooked(bool hook)
+{
+	bHooked = hook;
+
+	for (int i = g_aEntities.Length - 1; i >= 0; i--)
+	{
+		int entity = EntRefToEntIndex(g_aEntities.Get(i));
+		if (entity == INVALID_ENT_REFERENCE)
+		{
+			g_aEntities.Erase(i);
+			continue;
+		}
+
+		if (hook)
+			SDKHook(entity, SDKHook_SetTransmit, DoTransmit);
+		else
+			SDKUnhook(entity, SDKHook_SetTransmit, DoTransmit);
+	}
 }
 
 public void ShowRenderCookieHandler(int client, CookieMenuAction action, any info, char[] buffer, int maxlen)
@@ -120,6 +250,8 @@ public Action cmdBind(int client, int args)
 	// Auto enable/disable if using bind
 	if (bHolding[client] != bEnabled[client])
 		bEnabled[client] = bHolding[client];
+
+	UpdateHookUser(client);
 
 	char sEnabled[64], sDisabled[64];
 	FormatEx(sEnabled, sizeof(sEnabled), "{green}%T{default}", "Enabled", client);
@@ -189,6 +321,7 @@ int MenuHandlerRender(Menu menu, MenuAction action, int client, int choice)
 				bEnabled[client] = !bEnabled[client];
 				CPrintToChat(client, "%T %s", "Render Distance", client, bEnabled[client] ? sEnabled : sDisabled);
 				hCookieEnabled.Set(client, bEnabled[client] ? "1" : "0");
+				UpdateHookUser(client);
 			}
 			case 2:
 			{
@@ -198,12 +331,14 @@ int MenuHandlerRender(Menu menu, MenuAction action, int client, int choice)
 				FormatEx(sUsageText, sizeof(sUsageText), "%s %s", sEnabled, sBindUsage);
 				CPrintToChat(client, "%T: %s", "Bind Mode", client, bBind[client] ? sUsageText : sDisabled);
 				hCookieBind.Set(client, bBind[client] ? "1" : "0");
+				UpdateHookUser(client);
 			}
 			case 3:
 			{
 				bDontRenderFire[client] = !bDontRenderFire[client];
 				CPrintToChat(client, "%T: %s", "Dont Render Fire", client, bDontRenderFire[client] ? sEnabled : sDisabled);
 				hCookieRenderFire.Set(client, bDontRenderFire[client] ? "1" : "0");
+				UpdateHookUser(client);
 			}
 			case 4:
 			{
@@ -268,8 +403,30 @@ public void OnEntityCreated(int entity, const char[] classname)
 		hook = g_smEntityList.GetValue(classname, bListed);
 	}
 
-	if (hook)
+	if (!hook)
+		return;
+
+	g_aEntities.Push(EntityToRef(entity));
+
+	if (bHooked)
 		SDKHook(entity, SDKHook_SetTransmit, DoTransmit);
+}
+
+public void OnEntityDestroyed(int entity)
+{
+	if (!g_aEntities.Length)
+		return;
+
+	int index = g_aEntities.FindValue(EntityToRef(entity));
+	if (index != -1)
+		g_aEntities.Erase(index);
+}
+
+// The entity forwards and FindEntityByClassname() give non-networked entities
+// as references already, which EntIndexToEntRef() does not take
+static int EntityToRef(int entity)
+{
+	return entity < 0 ? entity : EntIndexToEntRef(entity);
 }
 
 public Action DoTransmit(int entity, int client)
