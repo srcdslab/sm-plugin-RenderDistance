@@ -52,12 +52,15 @@ ArrayList g_aEntities;
 
 bool g_bLate = false;
 
+// Menu of this plugin each client has on screen, cancelled in OnPluginEnd
+Menu g_hClientMenu[MAXPLAYERS + 1];
+
 public Plugin myinfo = 
 {
 	name = "Render Distance Control",
 	author = "null138 & (ty ZombieFeyk)",
 	description = "Sets entities render distance and etc for players",
-	version = "3.0.10",
+	version = "3.0.11",
 	url = "https://steamcommunity.com/id/null138/"
 }
 
@@ -110,6 +113,17 @@ public void OnPluginStart()
 		iDistance[client] = 800;
 		if (AreClientCookiesCached(client))
 			OnClientCookiesCached(client);
+	}
+}
+
+public void OnPluginEnd()
+{
+	// A menu still on screen when the plugin unloads is destroyed with the plugin handles,
+	// which crashes SourceMod 1.13: close them while the plugin is still running
+	for (int client = 1; client <= MaxClients; client++)
+	{
+		if (g_hClientMenu[client] != null)
+			g_hClientMenu[client].Cancel();
 	}
 }
 
@@ -281,7 +295,8 @@ void ShowRenderMenu(int client)
 	FormatEx(buffer, sizeof(buffer), "%T: %d", "Distance", client, iDistance[client]);
 	menu.AddItem("4", buffer);
 
-	menu.Display(client, MENU_TIME_FOREVER);
+	if (menu.Display(client, MENU_TIME_FOREVER))
+		g_hClientMenu[client] = menu;
 }
 
 void ShowDistanceMenu(int client)
@@ -302,7 +317,19 @@ void ShowDistanceMenu(int client)
 	menu.AddItem("3600", "3600");
 	menu.AddItem("4000", "4000");
 
-	menu.Display(client, MENU_TIME_FOREVER);
+	if (menu.Display(client, MENU_TIME_FOREVER))
+		g_hClientMenu[client] = menu;
+}
+
+void DeleteClientMenu(Menu menu)
+{
+	for (int client = 1; client <= MaxClients; client++)
+	{
+		if (g_hClientMenu[client] == menu)
+			g_hClientMenu[client] = null;
+	}
+
+	delete menu;
 }
 
 int MenuHandlerRender(Menu menu, MenuAction action, int client, int choice)
@@ -350,7 +377,7 @@ int MenuHandlerRender(Menu menu, MenuAction action, int client, int choice)
 	}
 	if (action == MenuAction_End)
 	{
-		menu.Close();
+		DeleteClientMenu(menu);
 	}
 
 	return 0;
@@ -373,11 +400,14 @@ int MenuHandlerDistance(Menu menu, MenuAction action, int client, int choice)
 		}
 		case MenuAction_Cancel:
 		{
-			ShowRenderMenu(client);
+			// Back to the main menu only when the player leaves this one, not when
+			// another menu or the plugin unload takes it off the screen
+			if (choice == MenuCancel_Exit)
+				ShowRenderMenu(client);
 		}
 		case MenuAction_End:
 		{
-			menu.Close();
+			DeleteClientMenu(menu);
 		}
 	}
 
