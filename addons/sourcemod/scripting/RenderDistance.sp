@@ -17,6 +17,10 @@
 // +renderdistance/-renderdistance does not hook and unhook every entity each time
 #define UNHOOK_DELAY 5.0
 
+// Limits of the render distance, the same as the distance menu
+#define DISTANCE_MIN 800
+#define DISTANCE_MAX 4000
+
 static const char entityList[][] = { "env_entity_igniter", "env_explosion", "env_fade", "env_fire", "env_hudhint", \
 									"env_physexplosion", "env_sprite", "env_sun", \
 									"func_breakable", "func_brush", "func_bomb_target", "func_button", "func_door", \
@@ -57,7 +61,7 @@ public Plugin myinfo =
 	name = "Render Distance Control",
 	author = "null138 & (ty ZombieFeyk)",
 	description = "Sets entities render distance and etc for players",
-	version = "3.0.10",
+	version = "3.0.11",
 	url = "https://steamcommunity.com/id/null138/"
 }
 
@@ -141,18 +145,25 @@ public void OnClientDisconnect(int client)
 
 public void OnClientCookiesCached(int client)
 {
-	char buffer[4];
+	// Get() copies at most sizeof(buffer) - 1 characters: a 4 char buffer turned 1200 into 120
+	char buffer[16];
 
-	hCookieEnabled.Get(client, buffer, 4);
+	hCookieEnabled.Get(client, buffer, sizeof(buffer));
 	bEnabled[client] = view_as<bool>(StringToInt(buffer));
 
-	hCookieBind.Get(client, buffer, 4);
+	hCookieBind.Get(client, buffer, sizeof(buffer));
 	bBind[client] = view_as<bool>(StringToInt(buffer));
 
-	hCookieDistance.Get(client, buffer, 4);
-	iDistance[client] = StringToInt(buffer) < 800 ? 800 : StringToInt(buffer);
+	// The cookie is public, players can set any value with sm_cookies
+	hCookieDistance.Get(client, buffer, sizeof(buffer));
+	int distance = StringToInt(buffer);
+	if (distance < DISTANCE_MIN)
+		distance = DISTANCE_MIN;
+	else if (distance > DISTANCE_MAX)
+		distance = DISTANCE_MAX;
+	iDistance[client] = distance;
 
-	hCookieRenderFire.Get(client, buffer, 4);
+	hCookieRenderFire.Get(client, buffer, sizeof(buffer));
 	bDontRenderFire[client] = view_as<bool>(StringToInt(buffer));
 
 	UpdateHookUser(client);
